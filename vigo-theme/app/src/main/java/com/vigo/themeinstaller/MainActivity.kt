@@ -27,6 +27,9 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
+import android.app.NotificationManager
+import android.provider.Settings
 import android.widget.TextView
 import java.io.File
 import java.io.IOException
@@ -52,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var metaView: TextView
     private lateinit var statusView: TextView
     private val actionButtons = mutableListOf<Button>()
+    private lateinit var islandStatus: TextView
 
     private lateinit var currentFile: File
     private var currentName: String = BUNDLED_NAME
@@ -69,6 +73,11 @@ class MainActivity : Activity() {
         if (!isThemesAppPresent()) {
             setStatus("Không tìm thấy ứng dụng Giao diện của Xiaomi trên máy này. Bạn vẫn có thể dùng nút \"Chỉ đặt hình nền\".", true)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::islandStatus.isInitialized) refreshIslandStatus()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -340,6 +349,91 @@ class MainActivity : Activity() {
         statusView.animate().alpha(1f).setDuration(220).start()
     }
 
+    // ---------------------------------------------------------------- Dynamic Island
+
+    private fun islandPrefs() = getSharedPreferences(IslandService.PREFS, MODE_PRIVATE)
+
+    private fun hasNotificationAccess(): Boolean =
+        getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(ComponentName(this, IslandService::class.java))
+
+    private fun refreshIslandStatus() {
+        val overlay = Settings.canDrawOverlays(this)
+        val notif = hasNotificationAccess()
+        val running = IslandService.instance?.isOverlayActive() == true
+        islandStatus.text =
+            (if (overlay) "✓" else "✗") + " Hiển thị trên ứng dụng khác\n" +
+            (if (notif) "✓" else "✗") + " Truy cập thông báo\n" +
+            (if (running) "● Đang chạy" else "○ Chưa chạy")
+        islandStatus.setTextColor(if (overlay && notif) Color.parseColor("#248A3D") else secondary)
+        IslandService.instance?.refresh()
+    }
+
+    private fun switchRow(label: String, key: String, def: Boolean): View = Switch(this).apply {
+        text = label
+        textSize = 16f
+        setTextColor(this@MainActivity.label)
+        isChecked = islandPrefs().getBoolean(key, def)
+        setPadding(dp(16), dp(12), dp(12), dp(12))
+        background = rounded(Color.WHITE, 14)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(10) }
+        setOnCheckedChangeListener { _, on ->
+            islandPrefs().edit().putBoolean(key, on).apply()
+            IslandService.instance?.refresh()
+            postDelayed({ refreshIslandStatus() }, 300)
+        }
+    }
+
+    private fun buildIslandSection(root: LinearLayout) {
+        root.addView(text("Dynamic Island", 24f, label, bold = true).apply { setPadding(0, dp(30), 0, 0) })
+        root.addView(text("Thông báo và sạc pin hiện quanh camera nốt ruồi, tự căn theo màn hình Xiaomi 13.", 14f, secondary)
+            .apply { setPadding(0, dp(2), 0, dp(6)) })
+
+        islandStatus = text("", 14f, secondary).apply {
+            background = rounded(Color.WHITE, 14)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) }
+        }
+        root.addView(islandStatus)
+
+        root.addView(button("1. Cho phép hiển thị trên ứng dụng khác", false) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        })
+        root.addView(button("2. Cho phép truy cập thông báo", false) {
+            val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, IslandService::class.java).flattenToString())
+            try { startActivity(detail) } catch (e: ActivityNotFoundException) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        })
+        root.addView(button("Mở thông tin ứng dụng", false) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        })
+        root.addView(text(
+            "Nếu mục 2 bị khoá (\"Cài đặt bị hạn chế\"): mở Thông tin ứng dụng → ⋮ góc trên → Cho phép cài đặt bị hạn chế, rồi làm lại mục 2. " +
+                "Nên bật thêm Tự khởi chạy và đặt Tiết kiệm pin là Không hạn chế để HyperOS không tắt Dynamic Island.",
+            13f, secondary
+        ).apply { setPadding(dp(4), dp(8), dp(4), 0) })
+
+        root.addView(switchRow("Bật Dynamic Island", IslandService.KEY_ENABLED, true))
+        root.addView(switchRow("Hiện viên đen quanh camera khi rảnh", IslandService.KEY_IDLE, true))
+        root.addView(switchRow("Hiệu ứng khi cắm sạc", IslandService.KEY_CHARGE, true))
+
+        root.addView(button("Xem thử hiệu ứng", true) {
+            val svc = IslandService.instance
+            if (svc == null || !svc.isOverlayActive()) {
+                setStatus("Dynamic Island chưa chạy: hãy cấp đủ 2 quyền ở trên và bật công tắc.", true)
+            } else {
+                svc.showTest()
+                setStatus("Nhìn lên quanh camera nhé.", false)
+            }
+        })
+        refreshIslandStatus()
+    }
+
     // ---------------------------------------------------------------- UI
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -408,6 +502,8 @@ class MainActivity : Activity() {
 
         statusView = text("", 14f, secondary).apply { setPadding(dp(4), dp(16), dp(4), 0) }
         root.addView(statusView)
+
+        buildIslandSection(root)
 
         root.addView(text(
             "Lưu ý\n" +
